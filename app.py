@@ -13,12 +13,12 @@ class Request(BaseModel):
 def home():
     return open('index.html').read()
 def fetch(url,folder):
-    with yt_dlp.YoutubeDL({'outtmpl':folder+'/video.%(ext)s','format':'best[ext=mp4][height<=1080]/best[ext=mp4]','noplaylist':True,'max_filesize':100*1024*1024,'socket_timeout':20,'retries':1,'quiet':True,'enable_file_urls':False}) as y:
+    with yt_dlp.YoutubeDL({'outtmpl':folder+'/video.%(ext)s','format':'best[ext=mp4][height<=1080]/best[ext=mp4]','noplaylist':True,'max_filesize':500*1024*1024,'socket_timeout':20,'retries':1,'quiet':True,'enable_file_urls':False}) as y:
         y.download([url])
     files=[f for f in os.listdir(folder) if f.endswith('.mp4')]
     if not files: raise ValueError('No MP4 available')
     path=os.path.join(folder,files[0])
-    if os.path.getsize(path)>100*1024*1024: raise ValueError('Too large')
+    if os.path.getsize(path)>500*1024*1024: raise ValueError('Too large')
     return path
 @app.post('/download')
 async def download(req:Request):
