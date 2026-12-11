@@ -111,49 +111,27 @@ def public_html_extract(url,folder):
 from threading import Lock
 threads_slot=Lock()
 def threads_browser(url,folder):
-    from playwright.sync_api import sync_playwright
-    from playwright.sync_api import TimeoutError as BrowserTimeout
     if not threads_slot.acquire(blocking=False):
         raise ValueError('THREADS_BROWSER_BUSY')
     try:
-        with sync_playwright() as pw:
-            browser=pw.chromium.launch(headless=True)
-            try:
-                page=browser.new_page(accept_downloads=False)
-                def route_request(route):
-                    p=urlparse(route.request.url)
-                    h=p.hostname or ''
-                    allowed=h in ('threads.com','www.threads.com','threads.net','www.threads.net','www.instagram.com','static.cdninstagram.com') or h.endswith(('.fbcdn.net','.cdninstagram.com','.threads.com','.threads.net','.instagram.com','.facebook.com'))
-                    if p.scheme=='https' and allowed and not p.username and not p.password and p.port in (None,443) and route.request.resource_type not in ('image','font'):
-                        route.continue_()
-                    else:
-                        route.abort()
-                targets=[]
-                def capture(response):
-                    p=urlparse(response.url)
-                    if response.status in (200,206) and p.scheme=='https' and (p.hostname or '').endswith(('.fbcdn.net','.cdninstagram.com')) and response.headers.get('content-type','').startswith('video/mp4'):
-                        targets.append(response.url)
-                page.on('response',capture)
-                page.route('**/*',route_request)
-                print('Threads: navigation started',flush=True)
-                try:
-                    response=page.goto(url,wait_until='domcontentloaded',timeout=25000)
-                except BrowserTimeout:
-                    raise ValueError('THREADS_NAVIGATION_TIMEOUT') from None
-                if response and response.status in (401,403,429): raise ValueError('THREADS_ACCESS_RESTRICTED')
-                if 'invalid_post' in page.url: raise ValueError('THREADS_INVALID_POST')
-                if '/login' in urlparse(page.url).path: raise ValueError('Login required')
-                print('Threads: navigation complete',response.status if response else None,'title:',page.title()[:100],flush=True)
-                try:
-                    page.locator('video').first.wait_for(state='attached',timeout=12000)
-                except BrowserTimeout:
-                    if not targets:
-                        print('Threads DOM diagnostic:', 'videos',page.locator('video').count(),'scripts',page.locator('script').count(),'login links',page.locator('a[href*="login"]').count(),flush=True)
-                        raise ValueError('THREADS_DOM_TIMEOUT') from None
-                targets.extend(page.locator('video').evaluate_all("(vs)=>vs.flatMap(v=>[v.currentSrc,v.src,...Array.from(v.querySelectorAll('source'),s=>s.src)])"))
-                print('Threads: media candidates',len(targets),flush=True)
-            finally:
-                browser.close()
+        from threads_dl import extract_post
+        p=urlparse(url)
+        if not re.fullmatch(r'/@[^/]+/post/[A-Za-z0-9_-]+/?',p.path):
+            raise ValueError('THREADS_INVALID_POST')
+        canonical='https://www.threads.com'+p.path
+        print('Threads: upstream extractor started',flush=True)
+        try:
+            post=asyncio.run(asyncio.wait_for(extract_post(canonical),timeout=55))
+        except Exception as exc:
+            kind=type(exc).__name__
+            print('Threads upstream failure:',kind,flush=True)
+            if kind=='LoginWallError': raise ValueError('Login required') from None
+            if kind=='RateLimitedError': raise ValueError('THREADS_ACCESS_RESTRICTED') from None
+            if kind in ('InvalidUrlError','PostNotFoundError'): raise ValueError('THREADS_INVALID_POST') from None
+            if kind=='TimeoutError': raise ValueError('THREADS_NAVIGATION_TIMEOUT') from None
+            raise ValueError('THREADS_LIBRARY_EXTRACTION_FAILED: '+kind) from None
+        targets=list(post.videos or [])
+        print('Threads upstream media candidates:',len(targets),flush=True)
         opener=build_opener(NoRedirect())
         for target in dict.fromkeys(targets[:10]):
             p=urlparse(target); h=p.hostname or ''
@@ -329,6 +307,8 @@ async def download(req:Request):
             detail='THREADS_NAVIGATION_TIMEOUT: Public page did not load within 25 seconds.'
         elif 'threads_dom_timeout' in msg:
             detail='THREADS_DOM_TIMEOUT: No video element or MP4 response within 12 seconds.'
+        elif 'threads_library_extraction_failed' in msg:
+            detail='THREADS_LIBRARY_EXTRACTION_FAILED: '+str(exc).split(':')[-1].strip()[:80]
         elif 'threads_no_public_mp4' in msg:
             detail='THREADS_NO_PUBLIC_MP4: No public MP4 source found.'
         elif 'cobalt_upstream_failed' in msg:
