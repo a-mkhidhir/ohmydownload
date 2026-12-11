@@ -23,8 +23,26 @@ jobs:
         run: |
           test -n "$RENDER_DEPLOY_HOOK"
           curl --fail --silent --show-error --max-time 30 --output /dev/null "$RENDER_DEPLOY_HOOK"
-      - name: Test live Facebook download
+  smoke:
+    needs: deploy
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Facebook
+            url: 'https://www.facebook.com/share/r/1FH8Wuw59n/?mibextid=wwXIfr'
+          - platform: Instagram
+            url: 'https://www.instagram.com/share/BAPE1QxTxT'
+          - platform: Threads
+            url: 'https://www.threads.com/share/BALEiDQKvf'
+    name: Test ${{ matrix.platform }}
+    steps:
+      - name: Download and verify MP4
+        env:
+          VIDEO_URL: ${{ matrix.url }}
         run: |
           sleep 90
-          curl --fail --silent --show-error --max-time 240 -H 'Content-Type: application/json' -d '{"url":"https://www.facebook.com/share/r/1FH8Wuw59n/?mibextid=wwXIfr"}' https://ohmydownload.onrender.com/download -o /tmp/test.mp4
-          python -c "from pathlib import Path; p=Path('/tmp/test.mp4'); assert p.stat().st_size > 1024; assert b'ftyp' in p.open('rb').read(64); print('MP4 verified')"
+          payload=$(python3 -c 'import json,os; print(json.dumps({"url":os.environ["VIDEO_URL"]}))')
+          curl --fail-with-body --silent --show-error --max-time 240 -H 'Content-Type: application/json' -d "$payload" https://ohmydownload.onrender.com/download -o /tmp/test.mp4 || { head -c 500 /tmp/test.mp4; exit 1; }
+          python3 -c "from pathlib import Path; p=Path('/tmp/test.mp4'); assert p.stat().st_size > 1024; assert b'ftyp' in p.open('rb').read(64); print('MP4 verified:',p.stat().st_size,'bytes')"
