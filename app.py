@@ -108,6 +108,55 @@ def public_html_extract(url,folder):
         os.unlink(path)
     raise ValueError('No public MP4 metadata found')
 
+from threading import Lock
+threads_slot=Lock()
+def threads_browser(url,folder):
+    from playwright.sync_api import sync_playwright
+    from threading import Lock
+    if not threads_slot.acquire(blocking=False):
+        raise ValueError('THREADS_BROWSER_BUSY')
+    try:
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True)
+            try:
+                page=browser.new_page(accept_downloads=False)
+                def route_request(route):
+                    p=urlparse(route.request.url)
+                    h=p.hostname or ''
+                    allowed=h in ('threads.com','www.threads.com','threads.net','www.threads.net','www.instagram.com','static.cdninstagram.com') or h.endswith(('.fbcdn.net','.cdninstagram.com'))
+                    if p.scheme=='https' and allowed and not p.username and not p.password and p.port in (None,443) and route.request.resource_type not in ('image','font'):
+                        route.continue_()
+                    else:
+                        route.abort()
+                page.route('**/*',route_request)
+                response=page.goto(url,wait_until='domcontentloaded',timeout=25000)
+                if response and response.status in (401,403,429): raise ValueError('THREADS_ACCESS_RESTRICTED')
+                if 'invalid_post' in page.url: raise ValueError('THREADS_INVALID_POST')
+                if '/login' in urlparse(page.url).path: raise ValueError('Login required')
+                page.locator('video').first.wait_for(timeout=12000)
+                targets=page.locator('video').evaluate_all("(vs)=>vs.flatMap(v=>[v.currentSrc,v.src,...Array.from(v.querySelectorAll('source'),s=>s.src)])")
+            finally:
+                browser.close()
+        opener=build_opener(NoRedirect())
+        for target in dict.fromkeys(targets[:10]):
+            p=urlparse(target); h=p.hostname or ''
+            if p.scheme!='https' or p.username or p.password or p.port not in (None,443) or not h.endswith(('.fbcdn.net','.cdninstagram.com')): continue
+            path=os.path.join(folder,'threads.mp4')
+            with opener.open(URLRequest(target),timeout=30) as response,open(path,'wb') as out:
+                if not response.headers.get('Content-Type','').startswith('video/'): continue
+                total=0
+                while True:
+                    chunk=response.read(65536)
+                    if not chunk: break
+                    total+=len(chunk)
+                    if total>500*1024*1024: raise ValueError('Too large')
+                    out.write(chunk)
+            with open(path,'rb') as f:
+                if b'ftyp' in f.read(64): return path
+        raise ValueError('THREADS_NO_PUBLIC_MP4')
+    finally:
+        threads_slot.release()
+
 def fetch(url,folder):
     try:
         url=normalize(url)
@@ -116,6 +165,11 @@ def fetch(url,folder):
             raise
     if urlparse(url).hostname in ('threads.net','www.threads.net','threads.com','www.threads.com') and parse_qs(urlparse(url).query).get('error') == ['invalid_post']:
         raise ValueError('THREADS_INVALID_POST')
+    if urlparse(url).hostname in ('threads.net','www.threads.net','threads.com','www.threads.com'):
+        try:
+            return public_html_extract(url,folder)
+        except Exception:
+            return threads_browser(url,folder)
     candidates=[url]
     p=urlparse(url)
     if p.hostname in ('facebook.com','www.facebook.com','m.facebook.com'):
@@ -248,6 +302,12 @@ async def download(req:Request):
             detail='LOGIN_REQUIRED: Extractor reports authentication is required; use an accessible public video.'
         elif 'threads_invalid_post' in msg or 'invalid_post' in msg:
             detail='THREADS_INVALID_POST: Threads returned an invalid post; check the original link.'
+        elif 'threads_access_restricted' in msg:
+            detail='THREADS_ACCESS_RESTRICTED: Public page unavailable or rate limited.'
+        elif 'threads_browser_busy' in msg:
+            detail='THREADS_BROWSER_BUSY: Try again shortly.'
+        elif 'threads_no_public_mp4' in msg:
+            detail='THREADS_NO_PUBLIC_MP4: No public MP4 source found.'
         elif 'cobalt_upstream_failed' in msg:
             match=re.search(r'cobalt http (\d{3}): ([a-z0-9_.-]+)',msg)
             detail='COBALT_UPSTREAM_FAILED: '+('HTTP '+match[1]+' ('+match[2]+')' if match else 'Fallback extraction failed.')
