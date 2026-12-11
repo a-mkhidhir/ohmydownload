@@ -93,7 +93,7 @@ def fetch(url,folder):
 def cobalt_extract(url,folder):
     import json
     endpoint='https://ohmydownload-cobalt.onrender.com'
-    req=URLRequest(endpoint+'/',data=json.dumps({'url':url,'videoQuality':'720','downloadMode':'auto','localProcessing':'disabled','alwaysProxy':True}).encode(),headers={'Content-Type':'application/json','Accept':'application/json'})
+    req=URLRequest(endpoint+'/',data=json.dumps({'url':url,'videoQuality':'720','downloadMode':'auto','alwaysProxy':True}).encode(),headers={'Content-Type':'application/json','Accept':'application/json'})
     opener=build_opener(NoRedirect())
     from urllib.error import HTTPError
     try:
