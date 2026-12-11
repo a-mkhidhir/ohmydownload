@@ -11,6 +11,7 @@ app=FastAPI()
 slots=asyncio.Semaphore(3)
 class Request(BaseModel):
     url:str
+    quality:int|None=None
 @app.get('/',response_class=HTMLResponse)
 def home():
     return open('index.html').read()
@@ -198,18 +199,47 @@ def extract(url,folder):
     path=os.path.join(folder,files[0])
     if os.path.getsize(path)>500*1024*1024: raise ValueError('Too large')
     return path
-@app.post('/download')
-async def download(req:Request):
+def validate(req):
     try:
         p=urlparse(req.url.strip()); h=p.hostname or ''
         valid=p.scheme=='https' and not p.username and not p.password and p.port in (None,443) and h in ('instagram.com','www.instagram.com','facebook.com','www.facebook.com','m.facebook.com','fb.watch','tiktok.com','www.tiktok.com','vm.tiktok.com','vt.tiktok.com','threads.net','www.threads.net','threads.com','www.threads.com')
     except ValueError:
         valid=False
     if not valid: raise HTTPException(400,'Use a valid supported HTTPS link.')
+
+def quality_options(url,folder=None,quality=None):
+    opts={'quiet':True,'noplaylist':True,'socket_timeout':15,'retries':1,'enable_file_urls':False,'max_filesize':500*1024*1024}
+    if quality is not None:
+        h=int(quality)
+        opts.update({'outtmpl':folder+'/video.%(ext)s','format':f'best[height={h}][ext=mp4]/bestvideo[height={h}][ext=mp4]+bestaudio[ext=m4a]','merge_output_format':'mp4'})
+    with yt_dlp.YoutubeDL(opts) as y:
+        info=y.extract_info(normalize(url),download=quality is not None)
+    if not info: raise ValueError('No video metadata')
+    if quality is not None:
+        path=os.path.join(folder,'video.mp4')
+        if not os.path.isfile(path) or os.path.getsize(path)>500*1024*1024: raise ValueError('No valid MP4 or file too large')
+        return path
+    heights=sorted({f['height'] for f in info.get('formats',[]) if isinstance(f.get('height'),int) and f.get('ext')=='mp4' and f.get('vcodec') not in (None,'none') and (f.get('acodec') not in (None,'none') or any(a.get('ext')=='m4a' and a.get('acodec') not in (None,'none') for a in info.get('formats',[])))},reverse=True)
+    return {'title':info.get('title'),'duration':info.get('duration'),'qualities':heights[:10]}
+@app.post('/info')
+async def info(req:Request):
+    validate(req)
+    if slots.locked(): raise HTTPException(429,'Server busy. Try again shortly.')
+    try:
+        async with slots: return await asyncio.to_thread(quality_options,req.url.strip())
+    except Exception as exc:
+        msg=str(exc).lower()
+        if 'login' in msg or 'registered users' in msg: raise HTTPException(422,'LOGIN_REQUIRED: Public video required.') from None
+        print('Metadata failure:',type(exc).__name__,flush=True)
+        raise HTTPException(422,'METADATA_FAILED: Could not retrieve quality options. Try automatic download.') from None
+@app.post('/download')
+async def download(req:Request):
+    validate(req)
+    if req.quality is not None and not 1<=req.quality<=4320: raise HTTPException(400,'Invalid quality')
     if slots.locked(): raise HTTPException(429,'Server busy. Try again shortly.')
     folder=tempfile.mkdtemp()
     try:
-        async with slots: path=await asyncio.to_thread(fetch,req.url.strip(),folder)
+        async with slots: path=await asyncio.to_thread(fetch,req.url.strip(),folder) if req.quality is None else await asyncio.to_thread(quality_options,req.url.strip(),folder,req.quality)
         return FileResponse(path,media_type='video/mp4',filename='OhMyDownload.mp4',background=BackgroundTask(shutil.rmtree,folder,ignore_errors=True))
     except Exception as exc:
         shutil.rmtree(folder,ignore_errors=True)
