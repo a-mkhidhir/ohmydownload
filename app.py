@@ -50,8 +50,7 @@ def normalize(url):
         if m:
             return 'https://www.instagram.com/'+('reel' if m[1]=='reels' else m[1])+'/'+m[2]+'/'
         if p.path.startswith('/accounts/login'):
-            url=urljoin('https://www.instagram.com/',parse_qs(p.query).get('next',[''])[0])
-            continue
+            raise ValueError('Login required')
         if not p.path.startswith('/share/'):
             raise ValueError('Unsupported Instagram link')
         from urllib.error import HTTPError
@@ -66,8 +65,9 @@ def normalize(url):
 def fetch(url,folder):
     try:
         url=normalize(url)
-    except Exception:
-        pass
+    except Exception as exc:
+        if 'login required' in str(exc).lower():
+            raise
     candidates=[url]
     p=urlparse(url)
     if p.hostname in ('facebook.com','www.facebook.com','m.facebook.com'):
@@ -80,6 +80,8 @@ def fetch(url,folder):
             return extract(candidate,folder)
         except Exception as exc:
             last=exc
+            if 'only available for registered users' in str(exc).lower() or 'login required' in str(exc).lower():
+                raise
             for f in os.listdir(folder):
                 os.unlink(os.path.join(folder,f))
     if p.hostname in ('facebook.com','www.facebook.com','m.facebook.com','fb.watch','threads.net','www.threads.net','threads.com','www.threads.com'):
@@ -91,10 +93,20 @@ def fetch(url,folder):
 def cobalt_extract(url,folder):
     import json
     endpoint='https://ohmydownload-cobalt.onrender.com'
-    req=URLRequest(endpoint+'/',data=json.dumps({'url':url,'videoQuality':'720','downloadMode':'auto','localProcessing':'disabled'}).encode(),headers={'Content-Type':'application/json','Accept':'application/json'})
+    req=URLRequest(endpoint+'/',data=json.dumps({'url':url,'videoQuality':'720','downloadMode':'auto','localProcessing':'disabled','alwaysProxy':True}).encode(),headers={'Content-Type':'application/json','Accept':'application/json'})
     opener=build_opener(NoRedirect())
-    with opener.open(req,timeout=90) as response:
-        result=json.loads(response.read(65536))
+    from urllib.error import HTTPError
+    try:
+        with opener.open(req,timeout=90) as response:
+            result=json.loads(response.read(65536))
+    except HTTPError as exc:
+        try:
+            code=json.loads(exc.read(65536)).get('error',{}).get('code','unknown')
+        except (ValueError, AttributeError):
+            code='unknown'
+        if not isinstance(code,str) or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,120}',code):
+            code='unknown'
+        raise ValueError(f'Cobalt HTTP {exc.code}: {code}') from None
     if result.get('status')!='tunnel':
         raise ValueError('Cobalt did not return a tunnel: '+str(result.get('error',{})))
     target=result.get('url','')
