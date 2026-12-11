@@ -62,6 +62,42 @@ def normalize(url):
                 raise
             url=urljoin(url,e.headers['Location'])
     raise ValueError('Too many redirects')
+def public_html_extract(url,folder):
+    from html.parser import HTMLParser
+    class Metadata(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.urls=[]
+        def handle_starttag(self,tag,attrs):
+            a=dict(attrs)
+            if tag=='meta' and a.get('property') in ('og:video','og:video:url','og:video:secure_url'):
+                self.urls.append(a.get('content',''))
+    opener=build_opener(NoRedirect())
+    with opener.open(URLRequest(url,headers={'User-Agent':'Mozilla/5.0','Accept':'text/html'}),timeout=15) as response:
+        parser=Metadata()
+        parser.feed(response.read(4*1024*1024).decode('utf-8','replace'))
+    for target in parser.urls:
+        p=urlparse(target)
+        h=p.hostname or ''
+        if p.scheme!='https' or p.username or p.password or p.port not in (None,443) or not (h.endswith('.fbcdn.net') or h.endswith('.cdninstagram.com')):
+            continue
+        path=os.path.join(folder,'public.mp4')
+        with opener.open(URLRequest(target),timeout=30) as response:
+            if not response.headers.get('Content-Type','').startswith('video/'):
+                continue
+            with open(path,'wb') as out:
+                total=0
+                while True:
+                    chunk=response.read(65536)
+                    if not chunk: break
+                    total+=len(chunk)
+                    if total>500*1024*1024: raise ValueError('Too large')
+                    out.write(chunk)
+        with open(path,'rb') as f:
+            if b'ftyp' in f.read(64): return path
+        os.unlink(path)
+    raise ValueError('No public MP4 metadata found')
+
 def fetch(url,folder):
     try:
         url=normalize(url)
@@ -77,6 +113,13 @@ def fetch(url,folder):
         if match:
             candidates.extend(['https://www.facebook.com/watch/?v='+match[1], 'https://www.facebook.com/video.php?v='+match[1], 'https://www.facebook.com/plugins/video.php?href='+quote('https://www.facebook.com/reel/'+match[1],safe='')])
     last=None
+    if p.hostname in ('facebook.com','www.facebook.com','m.facebook.com','fb.watch','threads.net','www.threads.net','threads.com','www.threads.com'):
+        try:
+            return public_html_extract(url,folder)
+        except Exception as exc:
+            print('Public HTML extraction failed:',type(exc).__name__,str(exc)[:160],flush=True)
+            for f in os.listdir(folder):
+                os.unlink(os.path.join(folder,f))
     for candidate in candidates:
         try:
             return extract(candidate,folder)
