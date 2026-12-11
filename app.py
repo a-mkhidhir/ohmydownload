@@ -112,7 +112,7 @@ from threading import Lock
 threads_slot=Lock()
 def threads_browser(url,folder):
     from playwright.sync_api import sync_playwright
-    from threading import Lock
+    from playwright.sync_api import TimeoutError as BrowserTimeout
     if not threads_slot.acquire(blocking=False):
         raise ValueError('THREADS_BROWSER_BUSY')
     try:
@@ -128,13 +128,28 @@ def threads_browser(url,folder):
                         route.continue_()
                     else:
                         route.abort()
+                targets=[]
+                def capture(response):
+                    p=urlparse(response.url)
+                    if response.status in (200,206) and p.scheme=='https' and (p.hostname or '').endswith(('.fbcdn.net','.cdninstagram.com')) and response.headers.get('content-type','').startswith('video/mp4'):
+                        targets.append(response.url)
+                page.on('response',capture)
                 page.route('**/*',route_request)
-                response=page.goto(url,wait_until='domcontentloaded',timeout=25000)
+                print('Threads: navigation started',flush=True)
+                try:
+                    response=page.goto(url,wait_until='domcontentloaded',timeout=25000)
+                except BrowserTimeout:
+                    raise ValueError('THREADS_NAVIGATION_TIMEOUT') from None
                 if response and response.status in (401,403,429): raise ValueError('THREADS_ACCESS_RESTRICTED')
                 if 'invalid_post' in page.url: raise ValueError('THREADS_INVALID_POST')
                 if '/login' in urlparse(page.url).path: raise ValueError('Login required')
-                page.locator('video').first.wait_for(timeout=12000)
-                targets=page.locator('video').evaluate_all("(vs)=>vs.flatMap(v=>[v.currentSrc,v.src,...Array.from(v.querySelectorAll('source'),s=>s.src)])")
+                print('Threads: navigation complete',flush=True)
+                try:
+                    page.locator('video').first.wait_for(state='attached',timeout=12000)
+                except BrowserTimeout:
+                    if not targets: raise ValueError('THREADS_DOM_TIMEOUT') from None
+                targets.extend(page.locator('video').evaluate_all("(vs)=>vs.flatMap(v=>[v.currentSrc,v.src,...Array.from(v.querySelectorAll('source'),s=>s.src)])"))
+                print('Threads: media candidates',len(targets),flush=True)
             finally:
                 browser.close()
         opener=build_opener(NoRedirect())
@@ -306,6 +321,10 @@ async def download(req:Request):
             detail='THREADS_ACCESS_RESTRICTED: Public page unavailable or rate limited.'
         elif 'threads_browser_busy' in msg:
             detail='THREADS_BROWSER_BUSY: Try again shortly.'
+        elif 'threads_navigation_timeout' in msg:
+            detail='THREADS_NAVIGATION_TIMEOUT: Public page did not load within 25 seconds.'
+        elif 'threads_dom_timeout' in msg:
+            detail='THREADS_DOM_TIMEOUT: No video element or MP4 response within 12 seconds.'
         elif 'threads_no_public_mp4' in msg:
             detail='THREADS_NO_PUBLIC_MP4: No public MP4 source found.'
         elif 'cobalt_upstream_failed' in msg:
@@ -321,5 +340,5 @@ async def download(req:Request):
             detail='NO_VIDEO_FOUND: Extractor could not locate video metadata.'
         else:
             detail='EXTRACTION_FAILED: Root cause not classified; inspect server logs.'
-        print('Download failure:',detail,flush=True)
+        print('Download failure:',detail,'exception:',type(exc).__name__,flush=True)
         raise HTTPException(422,detail) from None
