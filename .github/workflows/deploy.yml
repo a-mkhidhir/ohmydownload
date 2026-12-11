@@ -23,3 +23,8 @@ jobs:
         run: |
           test -n "$RENDER_DEPLOY_HOOK"
           curl --fail --silent --show-error --max-time 30 --output /dev/null "$RENDER_DEPLOY_HOOK"
+      - name: Test live Facebook download
+        run: |
+          sleep 90
+          curl --fail --silent --show-error --max-time 240 -H 'Content-Type: application/json' -d '{"url":"https://www.facebook.com/share/r/1FH8Wuw59n/?mibextid=wwXIfr"}' https://ohmydownload.onrender.com/download -o /tmp/test.mp4
+          python -c "from pathlib import Path; p=Path('/tmp/test.mp4'); assert p.stat().st_size > 1024; assert b'ftyp' in p.open('rb').read(64); print('MP4 verified')"
