@@ -172,8 +172,18 @@ def cobalt_extract(url,folder):
         if b'ftyp' not in f.read(64): raise ValueError('Not MP4')
     return path
 def extract(url,folder):
-    with yt_dlp.YoutubeDL({'outtmpl':folder+'/video.%(ext)s','format':'best[ext=mp4][height<=1080]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4]','merge_output_format':'mp4','noplaylist':True,'max_filesize':500*1024*1024,'socket_timeout':20,'retries':1,'quiet':True,'http_headers':{'Accept-Language':'en-US,en;q=0.9'},'enable_file_urls':False}) as y:
-        y.download([url])
+    opts={'outtmpl':folder+'/video.%(ext)s','format':'best[ext=mp4][height<=1080]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4]','merge_output_format':'mp4','noplaylist':True,'max_filesize':500*1024*1024,'socket_timeout':20,'retries':1,'quiet':True,'http_headers':{'Accept-Language':'en-US,en;q=0.9'},'enable_file_urls':False}
+    if urlparse(url).hostname in ('facebook.com','www.facebook.com','m.facebook.com','fb.watch'):
+        opts.update({'retries':3,'fragment_retries':3,'format':'best[ext=mp4][height<=1080]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4]/best','postprocessors':[{'key':'FFmpegVideoConvertor','preferedformat':'mp4'}]})
+        with yt_dlp.YoutubeDL(opts) as y:
+            info=y.extract_info(url,download=False)
+            if not info:
+                raise ValueError('No video found')
+            print('Facebook metadata resolved',flush=True)
+            y.process_info(info)
+    else:
+        with yt_dlp.YoutubeDL(opts) as y:
+            y.download([url])
     files=[f for f in os.listdir(folder) if f.endswith('.mp4')]
     if not files: raise ValueError('No MP4 available')
     path=os.path.join(folder,files[0])
