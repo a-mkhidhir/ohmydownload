@@ -75,8 +75,17 @@ def public_html_extract(url,folder):
     opener=build_opener(NoRedirect())
     with opener.open(URLRequest(url,headers={'User-Agent':'Mozilla/5.0','Accept':'text/html'}),timeout=15) as response:
         parser=Metadata()
-        parser.feed(response.read(4*1024*1024).decode('utf-8','replace'))
-    for target in parser.urls:
+        import json
+        html=response.read(4*1024*1024).decode('utf-8','replace')
+        parser.feed(html)
+        for match in re.finditer(r'"(?:playable_url|playable_url_quality_hd|browser_native_hd_url|browser_native_sd_url|video_url)"\s*:\s*("(?:[^"\\]|\\.)*")',html):
+            try:
+                parser.urls.append(json.loads(match.group(1)))
+            except ValueError:
+                continue
+            if len(parser.urls)>=30:
+                break
+    for target in dict.fromkeys(parser.urls[:30]):
         p=urlparse(target)
         h=p.hostname or ''
         if p.scheme!='https' or p.username or p.password or p.port not in (None,443) or not (h.endswith('.fbcdn.net') or h.endswith('.cdninstagram.com')):
