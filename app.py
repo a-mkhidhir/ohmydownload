@@ -68,7 +68,23 @@ def fetch(url,folder):
         url=normalize(url)
     except Exception:
         pass
-    with yt_dlp.YoutubeDL({'outtmpl':folder+'/video.%(ext)s','format':'best[ext=mp4][height<=1080]/best[ext=mp4]','noplaylist':True,'max_filesize':500*1024*1024,'socket_timeout':20,'retries':1,'quiet':True,'enable_file_urls':False}) as y:
+    candidates=[url]
+    p=urlparse(url)
+    if p.hostname in ('facebook.com','www.facebook.com','m.facebook.com'):
+        match=re.fullmatch(r'/reel/([0-9]+)/?',p.path)
+        if match:
+            candidates.append('https://www.facebook.com/watch/?v='+match[1])
+    last=None
+    for candidate in candidates:
+        try:
+            return extract(candidate,folder)
+        except Exception as exc:
+            last=exc
+            for f in os.listdir(folder):
+                os.unlink(os.path.join(folder,f))
+    raise last
+def extract(url,folder):
+    with yt_dlp.YoutubeDL({'outtmpl':folder+'/video.%(ext)s','format':'best[ext=mp4][height<=1080]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4]','merge_output_format':'mp4','noplaylist':True,'max_filesize':500*1024*1024,'socket_timeout':20,'retries':1,'quiet':True,'enable_file_urls':False}) as y:
         y.download([url])
     files=[f for f in os.listdir(folder) if f.endswith('.mp4')]
     if not files: raise ValueError('No MP4 available')
