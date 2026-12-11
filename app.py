@@ -123,7 +123,7 @@ def threads_browser(url,folder):
                 def route_request(route):
                     p=urlparse(route.request.url)
                     h=p.hostname or ''
-                    allowed=h in ('threads.com','www.threads.com','threads.net','www.threads.net','www.instagram.com','static.cdninstagram.com') or h.endswith(('.fbcdn.net','.cdninstagram.com'))
+                    allowed=h in ('threads.com','www.threads.com','threads.net','www.threads.net','www.instagram.com','static.cdninstagram.com') or h.endswith(('.fbcdn.net','.cdninstagram.com','.threads.com','.threads.net','.instagram.com','.facebook.com'))
                     if p.scheme=='https' and allowed and not p.username and not p.password and p.port in (None,443) and route.request.resource_type not in ('image','font'):
                         route.continue_()
                     else:
@@ -143,11 +143,13 @@ def threads_browser(url,folder):
                 if response and response.status in (401,403,429): raise ValueError('THREADS_ACCESS_RESTRICTED')
                 if 'invalid_post' in page.url: raise ValueError('THREADS_INVALID_POST')
                 if '/login' in urlparse(page.url).path: raise ValueError('Login required')
-                print('Threads: navigation complete',flush=True)
+                print('Threads: navigation complete',response.status if response else None,'title:',page.title()[:100],flush=True)
                 try:
                     page.locator('video').first.wait_for(state='attached',timeout=12000)
                 except BrowserTimeout:
-                    if not targets: raise ValueError('THREADS_DOM_TIMEOUT') from None
+                    if not targets:
+                        print('Threads DOM diagnostic:', 'videos',page.locator('video').count(),'scripts',page.locator('script').count(),'login links',page.locator('a[href*="login"]').count(),flush=True)
+                        raise ValueError('THREADS_DOM_TIMEOUT') from None
                 targets.extend(page.locator('video').evaluate_all("(vs)=>vs.flatMap(v=>[v.currentSrc,v.src,...Array.from(v.querySelectorAll('source'),s=>s.src)])"))
                 print('Threads: media candidates',len(targets),flush=True)
             finally:
@@ -293,6 +295,8 @@ def quality_options(url,folder=None,quality=None):
 @app.post('/info')
 async def info(req:Request):
     validate(req)
+    if urlparse(req.url.strip()).hostname in ('threads.net','www.threads.net','threads.com','www.threads.com'):
+        return {'title':'Threads video (not yet verified)','duration':None,'qualities':[]}
     if slots.locked(): raise HTTPException(429,'Server busy. Try again shortly.')
     try:
         async with slots: return await asyncio.to_thread(quality_options,req.url.strip())
