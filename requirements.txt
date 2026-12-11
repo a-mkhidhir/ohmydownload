@@ -1,4 +1,4 @@
 fastapi
 uvicorn
 yt-dlp[default,curl-cffi]
-threads-dl
+threads-dl @ https://github.com/Quidyz/threads-dl/archive/refs/heads/main.zip
