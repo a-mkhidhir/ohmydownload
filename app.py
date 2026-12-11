@@ -82,7 +82,37 @@ def fetch(url,folder):
             last=exc
             for f in os.listdir(folder):
                 os.unlink(os.path.join(folder,f))
+    if p.hostname in ('facebook.com','www.facebook.com','m.facebook.com','fb.watch','threads.net','www.threads.net','threads.com','www.threads.com'):
+        try:
+            return cobalt_extract(url,folder)
+        except Exception as exc:
+            print('Cobalt fallback failed:',type(exc).__name__,str(exc)[:300],flush=True)
     raise last
+def cobalt_extract(url,folder):
+    import json
+    endpoint='https://ohmydownload-cobalt.onrender.com'
+    req=URLRequest(endpoint+'/',data=json.dumps({'url':url,'videoQuality':'720','downloadMode':'auto','localProcessing':'disabled'}).encode(),headers={'Content-Type':'application/json','Accept':'application/json'})
+    opener=build_opener(NoRedirect())
+    with opener.open(req,timeout=90) as response:
+        result=json.loads(response.read(65536))
+    if result.get('status')!='tunnel':
+        raise ValueError('Cobalt did not return a tunnel: '+str(result.get('error',{})))
+    target=result.get('url','')
+    p=urlparse(target)
+    if p.scheme!='https' or p.netloc!='ohmydownload-cobalt.onrender.com' or p.path!='/tunnel':
+        raise ValueError('Unexpected Cobalt tunnel')
+    path=os.path.join(folder,'cobalt.mp4')
+    with opener.open(URLRequest(target),timeout=90) as response, open(path,'wb') as out:
+        total=0
+        while True:
+            chunk=response.read(65536)
+            if not chunk: break
+            total+=len(chunk)
+            if total>500*1024*1024: raise ValueError('Too large')
+            out.write(chunk)
+    with open(path,'rb') as f:
+        if b'ftyp' not in f.read(64): raise ValueError('Not MP4')
+    return path
 def extract(url,folder):
     with yt_dlp.YoutubeDL({'outtmpl':folder+'/video.%(ext)s','format':'best[ext=mp4][height<=1080]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4]','merge_output_format':'mp4','noplaylist':True,'max_filesize':500*1024*1024,'socket_timeout':20,'retries':1,'quiet':True,'http_headers':{'Accept-Language':'en-US,en;q=0.9'},'enable_file_urls':False}) as y:
         y.download([url])
