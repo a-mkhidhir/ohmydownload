@@ -68,6 +68,8 @@ def fetch(url,folder):
     except Exception as exc:
         if 'login required' in str(exc).lower():
             raise
+    if urlparse(url).hostname in ('threads.net','www.threads.net','threads.com','www.threads.com') and parse_qs(urlparse(url).query).get('error') == ['invalid_post']:
+        raise ValueError('THREADS_INVALID_POST')
     candidates=[url]
     p=urlparse(url)
     if p.hostname in ('facebook.com','www.facebook.com','m.facebook.com'):
@@ -89,6 +91,7 @@ def fetch(url,folder):
             return cobalt_extract(url,folder)
         except Exception as exc:
             print('Cobalt fallback failed:',type(exc).__name__,str(exc)[:300],flush=True)
+            raise ValueError('COBALT_UPSTREAM_FAILED: '+str(exc)[:160]) from None
     raise last
 def cobalt_extract(url,folder):
     import json
@@ -146,6 +149,25 @@ async def download(req:Request):
     try:
         async with slots: path=await asyncio.to_thread(fetch,req.url.strip(),folder)
         return FileResponse(path,media_type='video/mp4',filename='OhMyDownload.mp4',background=BackgroundTask(shutil.rmtree,folder,ignore_errors=True))
-    except Exception:
+    except Exception as exc:
         shutil.rmtree(folder,ignore_errors=True)
-        raise HTTPException(422,'Video unavailable, too large, or platform blocked the download.')
+        msg=str(exc).lower()
+        if 'registered users' in msg or 'login required' in msg:
+            detail='LOGIN_REQUIRED: Extractor reports authentication is required; use an accessible public video.'
+        elif 'threads_invalid_post' in msg or 'invalid_post' in msg:
+            detail='THREADS_INVALID_POST: Threads returned an invalid post; check the original link.'
+        elif 'cobalt_upstream_failed' in msg:
+            match=re.search(r'cobalt http (\d{3}): ([a-z0-9_.-]+)',msg)
+            detail='COBALT_UPSTREAM_FAILED: '+('HTTP '+match[1]+' ('+match[2]+')' if match else 'Fallback extraction failed.')
+        elif 'unsupported url' in msg:
+            detail='UNSUPPORTED_URL: Extractor does not support this URL.'
+        elif 'too large' in msg:
+            detail='FILE_TOO_LARGE: Video exceeds the size limit.'
+        elif 'timed out' in msg or 'timeout' in msg:
+            detail='UPSTREAM_TIMEOUT: Media request timed out.'
+        elif 'no video found' in msg:
+            detail='NO_VIDEO_FOUND: Extractor could not locate video metadata.'
+        else:
+            detail='EXTRACTION_FAILED: Root cause not classified; inspect server logs.'
+        print('Download failure:',detail,flush=True)
+        raise HTTPException(422,detail) from None
