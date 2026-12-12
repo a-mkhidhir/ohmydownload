@@ -1,7 +1,7 @@
 import os,tempfile,shutil,asyncio
 from urllib.parse import urlparse, parse_qs, urljoin, quote
 from urllib.request import Request as URLRequest, build_opener, HTTPRedirectHandler
-import re
+import re,json
 from fastapi import FastAPI,HTTPException
 from fastapi.responses import HTMLResponse,FileResponse
 from starlette.background import BackgroundTask
@@ -179,13 +179,30 @@ def threads_ssr(url,folder):
             if e.code not in (301,302,303,307,308) or not e.headers.get('Location'): raise
             url=urljoin(url,e.headers['Location'])
     else: raise ValueError('Too many redirects')
-    m=re.fullmatch(r'/@[^/]+/post/([A-Za-z0-9_-]+)/?',urlparse(url).path)
-    if not m: raise ValueError('THREADS_INVALID_POST')
     if len(html)>8*1024*1024: raise ValueError('THREADS_HTML_TOO_LARGE')
+    from html.parser import HTMLParser
+    class Canonical(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.urls=[]
+        def handle_starttag(self,tag,attrs):
+            a=dict(attrs)
+            if tag=='meta' and a.get('property')=='og:url': self.urls.append(a.get('content',''))
+            if tag=='link' and a.get('rel')=='canonical': self.urls.append(a.get('href',''))
+    parser=Canonical()
+    parser.feed(html.decode('utf-8','replace'))
+    m=re.fullmatch(r'/@[^/]+/post/([A-Za-z0-9_-]+)/?',urlparse(url).path)
+    if not m:
+        for candidate in parser.urls[:10]:
+            p=urlparse(urljoin(url,candidate))
+            if p.scheme!='https' or p.hostname not in hosts or p.username or p.password or p.port not in (None,443): continue
+            m=re.fullmatch(r'/@[^/]+/post/([A-Za-z0-9_-]+)/?',p.path)
+            if m: break
+    if not m: raise ValueError('THREADS_INVALID_POST')
     targets=[]
     for block in load_ssr_blocks(html.decode('utf-8','replace')):
         for node in walk(block):
-            if node.get('code')!=m[1]: continue
+            if (node.get('code') or node.get('shortcode'))!=m[1]: continue
             for item in (node.get('carousel_media') or [node]):
                 if not isinstance(item,dict): continue
                 for v in (item.get('video_versions') or []):
