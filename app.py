@@ -110,6 +110,109 @@ def public_html_extract(url,folder):
 
 from threading import Lock
 threads_slot=Lock()
+
+# MIT License
+# 
+# Copyright (c) 2026 Trishiraj
+# 
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+# 
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+# 
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# 
+# Adapted from StarkDroid/threads-dl v1.7.0
+def walk(node):
+    """Yield every dict nested in a JSON value."""
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from walk(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from walk(value)
+
+
+def load_ssr_blocks(html_text: str) -> list:
+    blocks = re.findall(
+        r'<script type="application/json"[^>]*>(.*?)</script>', html_text, re.S
+    )
+    parsed = []
+    for raw in blocks:
+        try:
+            parsed.append(json.loads(raw))
+        except json.JSONDecodeError:
+            continue
+    return parsed
+
+
+
+def threads_ssr(url,folder):
+    import json, subprocess, time
+    from urllib.error import HTTPError
+    p=urlparse(url)
+    hosts=('threads.com','www.threads.com','threads.net','www.threads.net')
+    opener=build_opener(NoRedirect())
+    headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1','Accept':'text/html,application/xhtml+xml','Sec-Fetch-Mode':'navigate','Sec-Fetch-Site':'none','Sec-Fetch-Dest':'document','Sec-Fetch-User':'?1'}
+    for _ in range(5):
+        p=urlparse(url)
+        if p.scheme!='https' or p.hostname not in hosts or p.username or p.password or p.port not in (None,443): raise ValueError('Invalid Threads redirect')
+        if 'login' in p.path or parse_qs(p.query).get('error')==['invalid_post']: raise ValueError('THREADS_INVALID_POST')
+        try:
+            with opener.open(URLRequest(url,headers=headers),timeout=12) as response:
+                html=response.read(8*1024*1024+1)
+            break
+        except HTTPError as e:
+            if e.code in (401,403,429): raise ValueError('THREADS_ACCESS_RESTRICTED') from None
+            if e.code not in (301,302,303,307,308) or not e.headers.get('Location'): raise
+            url=urljoin(url,e.headers['Location'])
+    else: raise ValueError('Too many redirects')
+    m=re.fullmatch(r'/@[^/]+/post/([A-Za-z0-9_-]+)/?',urlparse(url).path)
+    if not m: raise ValueError('THREADS_INVALID_POST')
+    if len(html)>8*1024*1024: raise ValueError('THREADS_HTML_TOO_LARGE')
+    targets=[]
+    for block in load_ssr_blocks(html.decode('utf-8','replace')):
+        for node in walk(block):
+            if node.get('code')!=m[1]: continue
+            for item in (node.get('carousel_media') or [node]):
+                if not isinstance(item,dict): continue
+                for v in (item.get('video_versions') or []):
+                    if isinstance(v,dict) and isinstance(v.get('url'),str): targets.append(v['url'])
+    print('Threads SSR candidates:',len(targets),flush=True)
+    deadline=time.monotonic()+45
+    for target in list(dict.fromkeys(targets))[:5]:
+        p=urlparse(target)
+        if p.scheme!='https' or p.username or p.password or p.port not in (None,443) or not (p.hostname or '').endswith(('.fbcdn.net','.cdninstagram.com')): continue
+        path=os.path.join(folder,'threads_ssr.mp4')
+        try:
+            with opener.open(URLRequest(target),timeout=10) as response,open(path,'wb') as out:
+                if not response.headers.get('Content-Type','').startswith('video/'): continue
+                total=0
+                while True:
+                    if time.monotonic()>deadline: raise TimeoutError()
+                    chunk=response.read(65536)
+                    if not chunk: break
+                    total+=len(chunk)
+                    if total>500*1024*1024: raise ValueError('Too large')
+                    out.write(chunk)
+            probe=subprocess.run(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=codec_name','-of','csv=p=0',path],capture_output=True,timeout=8)
+            if probe.returncode==0 and probe.stdout.strip()==b'h264': return path
+        except (OSError,subprocess.SubprocessError): pass
+        if os.path.exists(path): os.unlink(path)
+    raise ValueError('THREADS_SSR_NO_PLAYABLE_MP4')
+
 def threads_browser(url,folder):
     if not threads_slot.acquire(blocking=False):
         raise ValueError('THREADS_BROWSER_BUSY')
@@ -153,6 +256,12 @@ def threads_browser(url,folder):
         threads_slot.release()
 
 def fetch(url,folder):
+    if urlparse(url).hostname in ('threads.net','www.threads.net','threads.com','www.threads.com'):
+        try:
+            return threads_ssr(url,folder)
+        except Exception as exc:
+            print('Threads SSR:',type(exc).__name__,str(exc)[:100],flush=True)
+            if 'ACCESS_RESTRICTED' in str(exc) or 'INVALID_POST' in str(exc): raise
     try:
         url=normalize(url)
     except Exception as exc:
