@@ -169,7 +169,8 @@ def threads_ssr(url,folder):
     for _ in range(5):
         p=urlparse(url)
         if p.scheme!='https' or p.hostname not in hosts or p.username or p.password or p.port not in (None,443): raise ValueError('Invalid Threads redirect')
-        if 'login' in p.path or parse_qs(p.query).get('error')==['invalid_post']: raise ValueError('THREADS_INVALID_POST')
+        if 'login' in p.path: raise ValueError('THREADS_ACCESS_RESTRICTED')
+        if parse_qs(p.query).get('error')==['invalid_post']: raise ValueError('THREADS_INVALID_POST')
         try:
             with opener.open(URLRequest(url,headers=headers),timeout=12) as response:
                 html=response.read(8*1024*1024+1)
@@ -198,7 +199,7 @@ def threads_ssr(url,folder):
             if p.scheme!='https' or p.hostname not in hosts or p.username or p.password or p.port not in (None,443): continue
             m=re.fullmatch(r'/@[^/]+/post/([A-Za-z0-9_-]+)/?',p.path)
             if m: break
-    if not m: raise ValueError('THREADS_INVALID_POST')
+    if not m: raise ValueError('THREADS_SHARE_UNRESOLVED')
     targets=[]
     for block in load_ssr_blocks(html.decode('utf-8','replace')):
         for node in walk(block):
@@ -231,44 +232,59 @@ def threads_ssr(url,folder):
     raise ValueError('THREADS_SSR_NO_PLAYABLE_MP4')
 
 def threads_browser(url,folder):
-    if not threads_slot.acquire(blocking=False):
-        raise ValueError('THREADS_BROWSER_BUSY')
+    import subprocess,time
+    from playwright.sync_api import sync_playwright
+    hosts=('threads.com','www.threads.com','threads.net','www.threads.net')
+    def allowed(value,media=False):
+        p=urlparse(value)
+        return p.scheme=='https' and not p.username and not p.password and p.port in (None,443) and (p.hostname in hosts or (media and (p.hostname or '').endswith(('.fbcdn.net','.cdninstagram.com'))))
+    if not allowed(url): raise ValueError('THREADS_INVALID_POST')
+    if not threads_slot.acquire(blocking=False): raise ValueError('THREADS_BROWSER_BUSY')
     try:
-        from threads_dl import extract_post
-        p=urlparse(url)
-        if not re.fullmatch(r'/@[^/]+/post/[A-Za-z0-9_-]+/?',p.path):
-            raise ValueError('THREADS_INVALID_POST')
-        canonical='https://www.threads.com'+p.path
-        print('Threads: upstream extractor started',flush=True)
-        try:
-            post=asyncio.run(asyncio.wait_for(extract_post(canonical),timeout=55))
-        except Exception as exc:
-            kind=type(exc).__name__
-            print('Threads upstream failure:',kind,flush=True)
-            if kind=='LoginWallError': raise ValueError('Login required') from None
-            if kind=='RateLimitedError': raise ValueError('THREADS_ACCESS_RESTRICTED') from None
-            if kind in ('InvalidUrlError','PostNotFoundError'): raise ValueError('THREADS_INVALID_POST') from None
-            if kind=='TimeoutError': raise ValueError('THREADS_NAVIGATION_TIMEOUT') from None
-            raise ValueError('THREADS_LIBRARY_EXTRACTION_FAILED: '+kind) from None
-        targets=list(post.videos or [])
-        print('Threads upstream media candidates:',len(targets),flush=True)
-        opener=build_opener(NoRedirect())
-        for target in dict.fromkeys(targets[:10]):
-            p=urlparse(target); h=p.hostname or ''
-            if p.scheme!='https' or p.username or p.password or p.port not in (None,443) or not h.endswith(('.fbcdn.net','.cdninstagram.com')): continue
-            path=os.path.join(folder,'threads.mp4')
-            with opener.open(URLRequest(target),timeout=30) as response,open(path,'wb') as out:
-                if not response.headers.get('Content-Type','').startswith('video/'): continue
-                total=0
-                while True:
-                    chunk=response.read(65536)
-                    if not chunk: break
-                    total+=len(chunk)
-                    if total>500*1024*1024: raise ValueError('Too large')
-                    out.write(chunk)
-            with open(path,'rb') as f:
-                if b'ftyp' in f.read(64): return path
-        raise ValueError('THREADS_NO_PUBLIC_MP4')
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True)
+            try:
+                context=browser.new_context(accept_downloads=False,service_workers='block')
+                page=context.new_page()
+                observed=[]
+                def route_request(route):
+                    req=route.request
+                    if allowed(req.url,not req.is_navigation_request()) and req.resource_type not in ('font','image'):
+                        route.continue_()
+                    else: route.abort()
+                context.route('**/*',route_request)
+                def response_seen(response):
+                    if len(observed)<20 and allowed(response.url,True) and response.status in (200,206) and response.headers.get('content-type','').startswith('video/mp4'):
+                        observed.append(response.url)
+                page.on('response',response_seen)
+                response=page.goto(url,wait_until='domcontentloaded',timeout=20000)
+                if response is None or response.status in (401,403,429): raise ValueError('THREADS_ACCESS_RESTRICTED')
+                page.wait_for_timeout(3000)
+                p=urlparse(page.url)
+                if 'login' in p.path or page.locator('input[type=password]').count(): raise ValueError('THREADS_ACCESS_RESTRICTED')
+                if response.status>=400 or parse_qs(p.query).get('error')==['invalid_post']: raise ValueError('THREADS_INVALID_POST')
+                if not allowed(page.url) or not re.fullmatch(r'/@[^/]+/post/[A-Za-z0-9_-]+/?',p.path): raise ValueError('THREADS_SHARE_UNRESOLVED')
+                videos=page.locator('video')
+                if videos.count()!=1: raise ValueError('THREADS_NO_UNAMBIGUOUS_PUBLIC_VIDEO')
+                target=videos.first.evaluate('(v) => v.currentSrc || v.src || ""')
+                if target.startswith('blob:') and len(set(observed))==1: target=observed[0]
+                if not allowed(target,True) or (urlparse(target).hostname or '') in hosts: raise ValueError('THREADS_NO_PUBLIC_MP4')
+            finally:
+                browser.close()
+        path=os.path.join(folder,'threads_browser.mp4')
+        deadline=time.monotonic()+45
+        with build_opener(NoRedirect()).open(URLRequest(target),timeout=10) as response,open(path,'wb') as out:
+            if not response.headers.get('Content-Type','').startswith('video/'): raise ValueError('THREADS_NO_PUBLIC_MP4')
+            total=0
+            while True:
+                if time.monotonic()>deadline: raise TimeoutError('THREADS_DOWNLOAD_TIMEOUT')
+                chunk=response.read(65536)
+                if not chunk: break
+                total+=len(chunk)
+                if total>500*1024*1024: raise ValueError('Too large')
+                out.write(chunk)
+        subprocess.run(['ffmpeg','-v','error','-xerror','-i',path,'-map','0:v:0','-t','5','-f','null','-'],check=True,timeout=20,capture_output=True)
+        return path
     finally:
         threads_slot.release()
 
@@ -279,6 +295,7 @@ def fetch(url,folder):
         except Exception as exc:
             print('Threads SSR:',type(exc).__name__,str(exc)[:100],flush=True)
             if 'ACCESS_RESTRICTED' in str(exc) or 'INVALID_POST' in str(exc): raise
+            return threads_browser(url,folder)
     try:
         url=normalize(url)
     except Exception as exc:
