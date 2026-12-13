@@ -22,11 +22,14 @@ jobs:
           - platform: Instagram
             url: 'https://www.instagram.com/share/BAPE1QxTxT'
     steps:
+      - name: Install media tools
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Download and decode
         env:
           VIDEO_URL: ${{ matrix.url }}
         run: |
           set -eu
+          sleep 90
           command -v ffmpeg
           command -v ffprobe
           payload=$(python3 -c 'import json,os; print(json.dumps({"url":os.environ["VIDEO_URL"]}))')
