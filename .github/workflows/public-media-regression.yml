@@ -1,0 +1,36 @@
+name: Public media regression
+on:
+  push:
+    paths:
+      - '.github/workflows/public-media-regression.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - platform: Threads
+            url: 'https://www.threads.com/share/BAwjEsB3Mh'
+          - platform: Facebook
+            url: 'https://www.facebook.com/share/r/1HLN6RVgct/?mibextid=wwXIfr'
+          - platform: Instagram
+            url: 'https://www.instagram.com/share/BAPE1QxTxT'
+    steps:
+      - name: Download and decode
+        env:
+          VIDEO_URL: ${{ matrix.url }}
+        run: |
+          set -eu
+          command -v ffmpeg
+          command -v ffprobe
+          payload=$(python3 -c 'import json,os; print(json.dumps({"url":os.environ["VIDEO_URL"]}))')
+          curl --fail-with-body --silent --show-error --max-time 240 --max-filesize 524288000 -H 'Content-Type: application/json' -d "$payload" https://ohmydownload.onrender.com/download -o /tmp/test.mp4 || { head -c 500 /tmp/test.mp4; exit 1; }
+          ffprobe -v error -show_entries format=format_name,duration,size:stream=codec_name,codec_type -of json /tmp/test.mp4
+          timeout 180 ffmpeg -v error -xerror -i /tmp/test.mp4 -map 0:v:0 -map '0:a?' -f null -
+          echo 'Full decode passed'
