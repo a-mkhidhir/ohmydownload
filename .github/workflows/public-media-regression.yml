@@ -15,6 +15,10 @@ jobs:
       max-parallel: 1
       matrix:
         include:
+          - platform: TikTok-short-1
+            url: 'https://vt.tiktok.com/ZSGStVMQD/'
+          - platform: TikTok-short-2
+            url: 'https://vt.tiktok.com/ZSGStjGMj/'
           - platform: Threads
             url: 'https://www.threads.com/share/BAwjEsB3Mh'
           - platform: Facebook
