@@ -289,6 +289,7 @@ def threads_browser(url,folder):
         threads_slot.release()
 
 def fetch(url,folder):
+    original_url=url
     if urlparse(url).hostname in ('threads.net','www.threads.net','threads.com','www.threads.com'):
         try:
             return threads_ssr(url,folder)
@@ -310,6 +311,8 @@ def fetch(url,folder):
             return threads_browser(url,folder)
     candidates=[url]
     p=urlparse(url)
+    if p.hostname in ('tiktok.com','www.tiktok.com','vm.tiktok.com','vt.tiktok.com') and original_url != url:
+        candidates.insert(0,original_url)
     if p.hostname in ('facebook.com','www.facebook.com','m.facebook.com'):
         match=re.fullmatch(r'/reel/([0-9]+)/?',p.path)
         if match:
@@ -341,7 +344,7 @@ def fetch(url,folder):
         if last and '10231' in str(last):
             print('TikTok primary extractor returned 10231',flush=True)
         try:
-            return cobalt_extract(url,folder)
+            return cobalt_extract(original_url,folder)
         except Exception as exc:
             print('TikTok Cobalt fallback failed:',type(exc).__name__,str(exc)[:160],flush=True)
             if last and '10231' in str(last):
