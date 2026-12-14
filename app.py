@@ -321,10 +321,33 @@ def tiktok_public_page(url,folder):
         items.append(detail.get('itemInfo',{}).get('itemStruct',{}))
         items.append(data.get('ItemModule',{}).get(media_id,{}))
     item=next((x for x in items if str(x.get('id'))==media_id and not x.get('privateItem') and not x.get('secret')),None)
-    if not item: raise ValueError('TikTok public item metadata unavailable')
+    if not item:
+        # Public embed metadata approach independently implemented from tt-dlp.
+        embed_path='/embed/v2/'+media_id
+        with opener.open(URLRequest('https://www.tiktok.com'+embed_path,headers=headers),timeout=15) as response:
+            embed_html=response.read(8*1024*1024).decode('utf-8','replace')
+        match=re.search(r'<script[^>]+id=["\x27]__FRONTITY_CONNECT_STATE__["\x27][^>]*>(.*?)</script>',embed_html,re.I|re.S)
+        if not match: raise ValueError('TikTok public embed metadata unavailable')
+        sources=json.loads(match[1]).get('source',{}).get('data',{})
+        embed=sources.get(embed_path) or sources.get(embed_path+'/') or {}
+        item=(embed.get('videoData') or {}).get('itemInfos') or {}
+        if str(item.get('id'))!=media_id or item.get('privateItem') or item.get('secret'):
+            raise ValueError('TikTok public embed item unavailable or ID mismatch')
     video=item.get('video') or {}
-    target=video.get('playAddr') or video.get('downloadAddr')
-    if not isinstance(target,str): raise ValueError('TikTok public video URL unavailable')
+    def address_urls(value):
+        if isinstance(value,str): return [value]
+        if isinstance(value,dict): value=value.get('urlList') or value.get('UrlList') or value.get('urls') or []
+        if isinstance(value,str): return [value]
+        return [v for v in value if isinstance(v,str)] if isinstance(value,list) else []
+    urls=[]
+    for key in ('playAddr','downloadAddr','urls'):
+        urls.extend(address_urls(video.get(key)))
+    rates=video.get('bitrateInfo') or []
+    if isinstance(rates,dict): rates=[rates]
+    for rate in rates:
+        if isinstance(rate,dict): urls.extend(address_urls(rate.get('PlayAddr') or rate.get('playAddr')))
+    if not urls: raise ValueError('TikTok public video URL unavailable')
+    target=urls[0]
     q=urlparse(target); h=q.hostname or ''
     if q.scheme!='https' or q.username or q.password or q.port not in (None,443) or not any(h.endswith('.'+d) for d in ('tiktokcdn.com','tiktokcdn-us.com','tiktokv.com','byteoversea.com')):
         raise ValueError('Unexpected TikTok media host')
