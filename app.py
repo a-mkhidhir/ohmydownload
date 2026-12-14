@@ -337,6 +337,16 @@ def fetch(url,folder):
         except Exception as exc:
             print('Cobalt fallback failed:',type(exc).__name__,str(exc)[:300],flush=True)
             raise ValueError('COBALT_UPSTREAM_FAILED: '+str(exc)[:160]) from None
+    if p.hostname in ('tiktok.com','www.tiktok.com','vm.tiktok.com','vt.tiktok.com'):
+        if last and '10231' in str(last):
+            print('TikTok primary extractor returned 10231',flush=True)
+        try:
+            return cobalt_extract(url,folder)
+        except Exception as exc:
+            print('TikTok Cobalt fallback failed:',type(exc).__name__,str(exc)[:160],flush=True)
+            if last and '10231' in str(last):
+                raise ValueError('TIKTOK_UNAVAILABLE_10231') from None
+            raise last
     raise last
 def cobalt_extract(url,folder):
     import json
@@ -424,6 +434,8 @@ async def info(req:Request):
     except Exception as exc:
         msg=str(exc).lower()
         if 'login' in msg or 'registered users' in msg: raise HTTPException(422,'LOGIN_REQUIRED: Public video required.') from None
+        if '10231' in msg and urlparse(req.url.strip()).hostname in ('tiktok.com','www.tiktok.com','vm.tiktok.com','vt.tiktok.com'):
+            return {'title':'TikTok video (not yet verified)','duration':None,'qualities':[]}
         print('Metadata failure:',type(exc).__name__,flush=True)
         raise HTTPException(422,'METADATA_FAILED: Could not retrieve quality options. Try automatic download.') from None
 @app.post('/download')
@@ -457,6 +469,8 @@ async def download(req:Request):
         elif 'cobalt_upstream_failed' in msg:
             match=re.search(r'cobalt http (\d{3}): ([a-z0-9_.-]+)',msg)
             detail='COBALT_UPSTREAM_FAILED: '+('HTTP '+match[1]+' ('+match[2]+')' if match else 'Fallback extraction failed.')
+        elif 'tiktok_unavailable_10231' in msg or 'status code 10231' in msg:
+            detail='TIKTOK_UNAVAILABLE_10231: TikTok reports this video unavailable to the extractor. Check that the original video is publicly accessible.'
         elif 'unsupported url' in msg:
             detail='UNSUPPORTED_URL: Extractor does not support this URL.'
         elif 'too large' in msg:
