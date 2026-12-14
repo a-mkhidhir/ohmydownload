@@ -288,6 +288,63 @@ def threads_browser(url,folder):
     finally:
         threads_slot.release()
 
+def tiktok_public_page(url,folder):
+    # Independent public-page metadata fallback; no login or challenge bypass.
+    import subprocess,time
+    p=urlparse(url)
+    match=re.search(r'/(?:video|photo|story)/(\d{15,25})(?:/|$)',p.path)
+    if not match: raise ValueError('TikTok canonical media ID unavailable')
+    media_id=match[1]
+    opener=build_opener(NoRedirect())
+    headers={'User-Agent':'Mozilla/5.0','Referer':'https://www.tiktok.com/'}
+    with opener.open(URLRequest(url,headers=headers),timeout=15) as response:
+        html=response.read(8*1024*1024).decode('utf-8','replace')
+    from html.parser import HTMLParser
+    class Scripts(HTMLParser):
+        active=False
+        def __init__(self):
+            super().__init__(); self.parts=[]
+        def handle_starttag(self,tag,attrs):
+            if tag=='script' and dict(attrs).get('id') in ('__UNIVERSAL_DATA_FOR_REHYDRATION__','SIGI_STATE'):
+                self.active=True
+        def handle_endtag(self,tag):
+            if tag=='script': self.active=False
+        def handle_data(self,data):
+            if self.active: self.parts.append(data)
+    parser=Scripts(); parser.feed(html)
+    items=[]
+    for raw in parser.parts:
+        try: data=json.loads(raw)
+        except ValueError: continue
+        detail=data.get('__DEFAULT_SCOPE__',{}).get('webapp.video-detail',{})
+        if detail.get('statusCode',0)!=0: continue
+        items.append(detail.get('itemInfo',{}).get('itemStruct',{}))
+        items.append(data.get('ItemModule',{}).get(media_id,{}))
+    item=next((x for x in items if str(x.get('id'))==media_id and not x.get('privateItem') and not x.get('secret')),None)
+    if not item: raise ValueError('TikTok public item metadata unavailable')
+    video=item.get('video') or {}
+    target=video.get('playAddr') or video.get('downloadAddr')
+    if not isinstance(target,str): raise ValueError('TikTok public video URL unavailable')
+    q=urlparse(target); h=q.hostname or ''
+    if q.scheme!='https' or q.username or q.password or q.port not in (None,443) or not any(h.endswith('.'+d) for d in ('tiktokcdn.com','tiktokcdn-us.com','tiktokv.com','byteoversea.com')):
+        raise ValueError('Unexpected TikTok media host')
+    path=os.path.join(folder,'public-tiktok.mp4')
+    deadline=time.monotonic()+90
+    try:
+        with opener.open(URLRequest(target,headers=headers),timeout=15) as response,open(path,'wb') as out:
+            total=0
+            while True:
+                chunk=response.read(65536)
+                if not chunk: break
+                total+=len(chunk)
+                if total>500*1024*1024 or time.monotonic()>deadline: raise ValueError('TikTok download limit')
+                out.write(chunk)
+        subprocess.run(['ffmpeg','-v','error','-xerror','-i',path,'-map','0:v:0','-f','null','-'],check=True,timeout=90,capture_output=True)
+        return path
+    except Exception:
+        if os.path.exists(path): os.unlink(path)
+        raise
+
 def fetch(url,folder):
     original_url=url
     if urlparse(url).hostname in ('threads.net','www.threads.net','threads.com','www.threads.com'):
@@ -343,6 +400,10 @@ def fetch(url,folder):
     if p.hostname in ('tiktok.com','www.tiktok.com','vm.tiktok.com','vt.tiktok.com'):
         if last and '10231' in str(last):
             print('TikTok primary extractor returned 10231',flush=True)
+        try:
+            return tiktok_public_page(url,folder)
+        except Exception as exc:
+            print('TikTok public page fallback:',type(exc).__name__,str(exc)[:120],flush=True)
         try:
             return cobalt_extract(original_url,folder)
         except Exception as exc:
