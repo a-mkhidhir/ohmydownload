@@ -297,8 +297,15 @@ def tiktok_public_page(url,folder):
     media_id=match[1]
     opener=build_opener(NoRedirect())
     headers={'User-Agent':'Mozilla/5.0','Referer':'https://www.tiktok.com/'}
-    with opener.open(URLRequest(url,headers=headers),timeout=15) as response:
-        html=response.read(8*1024*1024).decode('utf-8','replace')
+    from urllib.error import HTTPError, URLError
+    try:
+        with opener.open(URLRequest(url,headers=headers),timeout=15) as response:
+            html=response.read(8*1024*1024).decode('utf-8','replace')
+    except HTTPError as exc:
+        if exc.code not in (404, 500, 502, 503, 504): raise
+        html=''
+    except (URLError, TimeoutError):
+        html=''
     from html.parser import HTMLParser
     class Scripts(HTMLParser):
         active=False
