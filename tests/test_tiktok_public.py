@@ -35,5 +35,19 @@ class PublicFallbackTests(unittest.TestCase):
             self.assertEqual(calls[2:], urls)
             decode.assert_called_once()
 
+    def test_primary_rejects_wrong_canonical_id(self):
+        tree = ast.parse(Path('app.py').read_text())
+        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'extract')
+        from unittest.mock import MagicMock
+        y = MagicMock()
+        y.__enter__.return_value = y
+        y.extract_info.return_value = {'id': '9999999999999999999'}
+        env = dict(os=os, re=re, urlparse=urlparse, yt_dlp=MagicMock(YoutubeDL=MagicMock(return_value=y)))
+        exec(compile(ast.Module(body=[node], type_ignores=[]), 'app.py', 'exec'), env)
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, 'media ID mismatch'):
+                env['extract']('https://www.tiktok.com/@test/video/7718620359808863508', folder)
+        y.process_info.assert_not_called()
+
 if __name__ == '__main__':
     unittest.main()
