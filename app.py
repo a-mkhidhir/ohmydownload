@@ -347,26 +347,31 @@ def tiktok_public_page(url,folder):
     for rate in rates:
         if isinstance(rate,dict): urls.extend(address_urls(rate.get('PlayAddr') or rate.get('playAddr')))
     if not urls: raise ValueError('TikTok public video URL unavailable')
-    target=urls[0]
-    q=urlparse(target); h=q.hostname or ''
-    if q.scheme!='https' or q.username or q.password or q.port not in (None,443) or not any(h.endswith('.'+d) for d in ('tiktokcdn.com','tiktokcdn-us.com','tiktokv.com','byteoversea.com')):
-        raise ValueError('Unexpected TikTok media host')
     path=os.path.join(folder,'public-tiktok.mp4')
     deadline=time.monotonic()+90
-    try:
-        with opener.open(URLRequest(target,headers=headers),timeout=15) as response,open(path,'wb') as out:
-            total=0
-            while True:
-                chunk=response.read(65536)
-                if not chunk: break
-                total+=len(chunk)
-                if total>500*1024*1024 or time.monotonic()>deadline: raise ValueError('TikTok download limit')
-                out.write(chunk)
-        subprocess.run(['ffmpeg','-v','error','-xerror','-i',path,'-map','0:v:0','-f','null','-'],check=True,timeout=90,capture_output=True)
-        return path
-    except Exception:
-        if os.path.exists(path): os.unlink(path)
-        raise
+    failures=[]
+    for target in list(dict.fromkeys(urls))[:6]:
+        if time.monotonic()>=deadline: break
+        try:
+            q=urlparse(target); h=q.hostname or ''
+            if q.scheme!='https' or q.username or q.password or q.port not in (None,443) or not any(h.endswith('.'+d) for d in ('tiktokcdn.com','tiktokcdn-us.com','tiktokv.com','byteoversea.com')):
+                raise ValueError('Unexpected TikTok media host')
+            with opener.open(URLRequest(target,headers=headers),timeout=min(15,max(1,deadline-time.monotonic()))) as response,open(path,'wb') as out:
+                total=0
+                while True:
+                    chunk=response.read(65536)
+                    if not chunk: break
+                    total+=len(chunk)
+                    if total>500*1024*1024 or time.monotonic()>deadline: raise ValueError('TikTok download limit')
+                    out.write(chunk)
+            with open(path,'rb') as media:
+                if b'ftyp' not in media.read(64): raise ValueError('Not MP4')
+            subprocess.run(['ffmpeg','-v','error','-xerror','-i',path,'-map','0:v:0','-f','null','-'],check=True,timeout=max(1,deadline-time.monotonic()),capture_output=True)
+            return path
+        except Exception as exc:
+            failures.append(type(exc).__name__)
+            if os.path.exists(path): os.unlink(path)
+    raise ValueError('TIKTOK_CDN_FAILED: '+','.join(failures or ['deadline']))
 
 def fetch(url,folder):
     original_url=url
