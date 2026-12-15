@@ -494,7 +494,16 @@ def extract(url,folder):
             y.process_info(info)
     else:
         with yt_dlp.YoutubeDL(opts) as y:
-            y.download([url])
+            if urlparse(url).hostname in ('tiktok.com','www.tiktok.com','vm.tiktok.com','vt.tiktok.com'):
+                info=y.extract_info(url,download=False)
+                if not isinstance(info,dict) or info.get('_type') in ('playlist','multi_video'):
+                    raise ValueError('TikTok single media required')
+                expected=re.search(r'/(?:video|photo|story)/(\d{15,25})(?:/|$)',urlparse(url).path)
+                if expected and str(info.get('id'))!=expected[1]:
+                    raise ValueError('TikTok media ID mismatch')
+                y.process_info(info)
+            else:
+                y.download([url])
     files=[f for f in os.listdir(folder) if f.endswith('.mp4')]
     if not files: raise ValueError('No MP4 available')
     path=os.path.join(folder,files[0])
