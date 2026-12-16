@@ -423,6 +423,11 @@ def fetch(url,folder):
                 os.unlink(os.path.join(folder,f))
     for candidate in candidates:
         try:
+            if p.hostname in ('tiktok.com','www.tiktok.com','vm.tiktok.com','vt.tiktok.com'):
+                expected=re.search(r'/(?:video|photo|story)/(\d{15,25})(?:/|$)',p.path)
+                if not expected:
+                    raise ValueError('TikTok media ID could not be resolved')
+                return extract(candidate,folder,expected_id=expected[1])
             return extract(candidate,folder)
         except Exception as exc:
             last=exc
@@ -444,13 +449,10 @@ def fetch(url,folder):
         except Exception as exc:
             print('TikTok public page fallback:',type(exc).__name__,str(exc)[:120],flush=True)
             if any(marker in str(exc).lower() for marker in ('access restricted','login required','private media','http error 401','http error 403','http error 429')): raise
-        try:
-            return cobalt_extract(original_url,folder)
-        except Exception as exc:
-            print('TikTok Cobalt fallback failed:',type(exc).__name__,str(exc)[:160],flush=True)
-            if last and '10231' in str(last):
-                raise ValueError('TIKTOK_UNAVAILABLE_10231') from None
-            raise last
+        # A Cobalt tunnel does not attest the TikTok media ID.
+        if last and '10231' in str(last):
+            raise ValueError('TIKTOK_UNAVAILABLE_10231') from None
+        raise last
     raise last
 def cobalt_extract(url,folder):
     import json
@@ -487,7 +489,7 @@ def cobalt_extract(url,folder):
     with open(path,'rb') as f:
         if b'ftyp' not in f.read(64): raise ValueError('Not MP4')
     return path
-def extract(url,folder):
+def extract(url,folder,expected_id=None):
     opts={'outtmpl':folder+'/video.%(ext)s','format':'best[ext=mp4][height<=1080]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4]','merge_output_format':'mp4','noplaylist':True,'max_filesize':500*1024*1024,'socket_timeout':20,'retries':1,'quiet':True,'http_headers':{'Accept-Language':'en-US,en;q=0.9'},'enable_file_urls':False}
     if urlparse(url).hostname in ('facebook.com','www.facebook.com','m.facebook.com','fb.watch'):
         opts.update({'retries':3,'fragment_retries':3,'format':'best[ext=mp4][height<=1080]/bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4]/best','postprocessors':[{'key':'FFmpegVideoConvertor','preferedformat':'mp4'}]})
@@ -504,7 +506,8 @@ def extract(url,folder):
                 if not isinstance(info,dict) or info.get('_type') in ('playlist','multi_video'):
                     raise ValueError('TikTok single media required')
                 expected=re.search(r'/(?:video|photo|story)/(\d{15,25})(?:/|$)',urlparse(url).path)
-                if expected and str(info.get('id'))!=expected[1]:
+                target_id=expected_id or (expected[1] if expected else None)
+                if not target_id or str(info.get('id'))!=target_id:
                     raise ValueError('TikTok media ID mismatch')
                 y.process_info(info)
             else:
