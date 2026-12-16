@@ -1,0 +1,33 @@
+name: Real TikTok downloads
+on:
+  push:
+    branches: ['fix/tiktok-cdn-retries-20261215']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        url: ['https://vt.tiktok.com/ZSGStVMQD/', 'https://vt.tiktok.com/ZSGStjGMj/']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pip install -r requirements.txt
+      - env:
+          TEST_URL: ${{ matrix.url }}
+        run: |
+          python - <<'PY'
+          import os, tempfile, subprocess
+          from app import fetch
+          with tempfile.TemporaryDirectory() as folder:
+              path = fetch(os.environ['TEST_URL'], folder)
+              subprocess.run(['ffmpeg','-v','error','-xerror','-i',path,'-map','0:v:0','-f','null','-'],check=True,timeout=90)
+              print('Verified decoded video bytes:', os.path.getsize(path))
+          PY
