@@ -523,7 +523,18 @@ def quality_options(url,folder=None,quality=None):
         h=int(quality)
         opts.update({'outtmpl':folder+'/video.%(ext)s','format':f'best[height={h}][ext=mp4]/bestvideo[height={h}][ext=mp4]+bestaudio[ext=m4a]','merge_output_format':'mp4'})
     with yt_dlp.YoutubeDL(opts) as y:
-        info=y.extract_info(normalize(url),download=quality is not None)
+        target=normalize(url)
+        if urlparse(url).hostname in ('tiktok.com','www.tiktok.com','vm.tiktok.com','vt.tiktok.com'):
+            expected=re.search(r'/(?:video|photo|story)/(\d{15,25})(?:/|$)',urlparse(target).path)
+            if not expected:
+                raise ValueError('TikTok media ID could not be resolved')
+            info=y.extract_info(target,download=False)
+            if not isinstance(info,dict) or info.get('_type') in ('playlist','multi_video') or str(info.get('id'))!=expected[1]:
+                raise ValueError('TikTok media ID mismatch')
+            if quality is not None:
+                y.process_info(info)
+        else:
+            info=y.extract_info(target,download=quality is not None)
     if not info: raise ValueError('No video metadata')
     if quality is not None:
         path=os.path.join(folder,'video.mp4')
