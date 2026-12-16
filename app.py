@@ -431,7 +431,7 @@ def fetch(url,folder):
             return extract(candidate,folder)
         except Exception as exc:
             last=exc
-            if 'only available for registered users' in str(exc).lower() or 'login required' in str(exc).lower():
+            if any(marker in str(exc).lower() for marker in ('only available for registered users','login required','private video','private media','access restricted','http error 401','http error 403','http error 429')):
                 raise
             for f in os.listdir(folder):
                 os.unlink(os.path.join(folder,f))
@@ -536,7 +536,7 @@ def quality_options(url,folder=None,quality=None):
             expected=re.search(r'/(?:video|photo|story)/(\d{15,25})(?:/|$)',urlparse(target).path)
             if not expected:
                 raise ValueError('TikTok media ID could not be resolved')
-            info=y.extract_info(target,download=False)
+            info=y.extract_info(url,download=False)
             if not isinstance(info,dict) or info.get('_type') in ('playlist','multi_video') or str(info.get('id'))!=expected[1]:
                 raise ValueError('TikTok media ID mismatch')
             if quality is not None:
