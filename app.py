@@ -324,10 +324,14 @@ def tiktok_public_page(url,folder):
         try: data=json.loads(raw)
         except ValueError: continue
         detail=data.get('__DEFAULT_SCOPE__',{}).get('webapp.video-detail',{})
-        if detail.get('statusCode',0)!=0: continue
+        if detail.get('statusCode',0)!=0:
+            raise ValueError('TikTok public media unavailable; access restricted')
         items.append(detail.get('itemInfo',{}).get('itemStruct',{}))
         items.append(data.get('ItemModule',{}).get(media_id,{}))
-    item=next((x for x in items if str(x.get('id'))==media_id and not x.get('privateItem') and not x.get('secret')),None)
+    matching=[x for x in items if isinstance(x,dict) and str(x.get('id'))==media_id]
+    if any(x.get('privateItem') or x.get('secret') for x in matching):
+        raise ValueError('TikTok login required or private media')
+    item=next(iter(matching),None)
     if not item:
         # Public embed metadata approach independently implemented from tt-dlp.
         embed_path='/embed/v2/'+media_id
@@ -439,6 +443,7 @@ def fetch(url,folder):
             return tiktok_public_page(url,folder)
         except Exception as exc:
             print('TikTok public page fallback:',type(exc).__name__,str(exc)[:120],flush=True)
+            if any(marker in str(exc).lower() for marker in ('access restricted','login required','private media','http error 401','http error 403','http error 429')): raise
         try:
             return cobalt_extract(original_url,folder)
         except Exception as exc:
