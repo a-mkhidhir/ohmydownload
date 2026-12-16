@@ -380,8 +380,10 @@ def tiktok_public_page(url,folder):
             subprocess.run(['ffmpeg','-v','error','-xerror','-i',path,'-map','0:v:0','-f','null','-'],check=True,timeout=max(1,deadline-time.monotonic()),capture_output=True)
             return path
         except Exception as exc:
-            failures.append(type(exc).__name__)
             if os.path.exists(path): os.unlink(path)
+            if isinstance(exc, HTTPError) and exc.code in (401, 403, 429):
+                raise ValueError('TikTok CDN access restricted') from exc
+            failures.append(type(exc).__name__)
     raise ValueError('TIKTOK_CDN_FAILED: '+','.join(failures or ['deadline']))
 
 def fetch(url,folder):
