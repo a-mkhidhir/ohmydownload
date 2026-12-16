@@ -323,10 +323,12 @@ def tiktok_public_page(url,folder):
     for raw in parser.parts:
         try: data=json.loads(raw)
         except ValueError: continue
-        detail=data.get('__DEFAULT_SCOPE__',{}).get('webapp.video-detail',{})
-        if detail.get('statusCode',0)!=0:
-            raise ValueError('TikTok public media unavailable; access restricted')
-        items.append(detail.get('itemInfo',{}).get('itemStruct',{}))
+        scope=data.get('__DEFAULT_SCOPE__',{})
+        for key in ('webapp.video-detail','webapp.photo-detail','webapp.story-detail'):
+            detail=scope.get(key) or {}
+            if detail.get('statusCode',0)!=0:
+                raise ValueError('TikTok public media unavailable; access restricted')
+            items.append(detail.get('itemInfo',{}).get('itemStruct',{}))
         items.append(data.get('ItemModule',{}).get(media_id,{}))
     matching=[x for x in items if isinstance(x,dict) and str(x.get('id'))==media_id]
     if any(x.get('privateItem') or x.get('secret') for x in matching):
