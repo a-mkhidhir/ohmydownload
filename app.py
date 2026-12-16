@@ -50,6 +50,9 @@ def normalize(url):
         m=re.fullmatch(r'/(reel|reels|p|tv)/([A-Za-z0-9_-]+)/?',p.path)
         if m:
             return 'https://www.instagram.com/'+('reel' if m[1]=='reels' else m[1])+'/'+m[2]+'/'
+        story_match=re.fullmatch(r'/stories/([A-Za-z0-9_.]+)/([0-9]+)/?',p.path)
+        if story_match:
+            return 'https://www.instagram.com/stories/'+story_match[1]+'/'+story_match[2]+'/'
         if p.path.startswith('/accounts/login'):
             raise ValueError('Login required')
         if not p.path.startswith('/share/'):
