@@ -357,6 +357,43 @@ def tiktok_public_page(url,folder):
     if isinstance(rates,dict): rates=[rates]
     for rate in rates:
         if isinstance(rate,dict): urls.extend(address_urls(rate.get('PlayAddr') or rate.get('playAddr')))
+    if not urls and item.get('imagePost'):
+        images=item['imagePost'].get('images') or []
+        if not 1<=len(images)<=35:
+            raise ValueError('TikTok slideshow image count unsupported')
+        deadline=time.monotonic()+90
+        frames=[]
+        for index,image in enumerate(images):
+            frame=os.path.join(folder,f'slide-{index:03d}.jpg')
+            for target in address_urls(image.get('imageURL') or image.get('displayImage'))[:3]:
+                q=urlparse(target); h=q.hostname or ''
+                if q.scheme!='https' or q.username or q.password or q.port not in (None,443) or not any(h.endswith('.'+d) for d in ('tiktokcdn.com','tiktokcdn-us.com','tiktokv.com','byteoversea.com')):
+                    continue
+                if time.monotonic()>=deadline: raise ValueError('TikTok slideshow timeout')
+                try:
+                    with opener.open(URLRequest(target,headers=headers),timeout=min(10,max(1,deadline-time.monotonic()))) as response:
+                        data=response.read(8*1024*1024+1)
+                    if len(data)>8*1024*1024: continue
+                    source=os.path.join(folder,'slide-source')
+                    with open(source,'wb') as out: out.write(data)
+                    subprocess.run(['ffmpeg','-y','-v','error','-i',source,'-frames:v','1','-vf','scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1',frame],check=True,timeout=max(1,deadline-time.monotonic()),capture_output=True)
+                    frames.append(frame)
+                    break
+                except HTTPError as exc:
+                    if exc.code in (401,403,429): raise
+                except (URLError,TimeoutError,subprocess.SubprocessError):
+                    continue
+            else:
+                raise ValueError('TikTok slideshow image unavailable')
+        manifest=os.path.join(folder,'slides.txt')
+        with open(manifest,'w') as out:
+            for frame in frames:
+                out.write("file '"+os.path.basename(frame)+"'\nduration 3\n")
+            out.write("file '"+os.path.basename(frames[-1])+"'\n")
+        path=os.path.join(folder,'public-slideshow.mp4')
+        subprocess.run(['ffmpeg','-y','-v','error','-f','concat','-safe','1','-i',manifest,'-c:v','libx264','-pix_fmt','yuv420p','-r','25','-movflags','+faststart',path],check=True,timeout=max(1,deadline-time.monotonic()),capture_output=True)
+        if not 0<os.path.getsize(path)<=500*1024*1024: raise ValueError('TikTok slideshow output limit')
+        return path
     if not urls: raise ValueError('TikTok public video URL unavailable')
     path=os.path.join(folder,'public-tiktok.mp4')
     deadline=time.monotonic()+90
