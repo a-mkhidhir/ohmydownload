@@ -609,6 +609,22 @@ async def info(req:Request):
             return {'title':'TikTok video (not yet verified)','duration':None,'qualities':[]}
         print('Metadata failure:',type(exc).__name__,flush=True)
         raise HTTPException(422,'METADATA_FAILED: Could not retrieve quality options. Try automatic download.') from None
+def download_with_quality(url,folder,quality):
+    import subprocess
+    try:
+        return quality_options(url,folder,quality)
+    except Exception as exc:
+        if any(m in str(exc).lower() for m in ('login required','registered users','private','access restricted','http error 401','http error 403','http error 429','media id mismatch')):
+            raise
+        for name in os.listdir(folder):
+            path=os.path.join(folder,name)
+            if os.path.isdir(path): shutil.rmtree(path)
+            else: os.unlink(path)
+        path=fetch(url,folder)
+        probe=subprocess.run(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=height','-of','csv=p=0',path],capture_output=True,text=True,check=True,timeout=15)
+        if probe.stdout.strip()!=str(quality):
+            raise ValueError('Requested resolution unavailable; try automatic download')
+        return path
 @app.post('/download')
 async def download(req:Request):
     validate(req)
@@ -616,7 +632,7 @@ async def download(req:Request):
     if slots.locked(): raise HTTPException(429,'Server busy. Try again shortly.')
     folder=tempfile.mkdtemp()
     try:
-        async with slots: path=await asyncio.to_thread(fetch,req.url.strip(),folder) if req.quality is None else await asyncio.to_thread(quality_options,req.url.strip(),folder,req.quality)
+        async with slots: path=await asyncio.to_thread(fetch,req.url.strip(),folder) if req.quality is None else await asyncio.to_thread(download_with_quality,req.url.strip(),folder,req.quality)
         return FileResponse(path,media_type='video/mp4',filename='OhMyDownload.mp4',background=BackgroundTask(shutil.rmtree,folder,ignore_errors=True))
     except Exception as exc:
         shutil.rmtree(folder,ignore_errors=True)
