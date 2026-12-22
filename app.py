@@ -346,9 +346,15 @@ def tiktok_public_page(url,folder):
         if not match: raise ValueError('TikTok public embed metadata unavailable')
         sources=json.loads(match[1]).get('source',{}).get('data',{})
         embed=sources.get(embed_path) or sources.get(embed_path+'/') or {}
-        item=(embed.get('videoData') or {}).get('itemInfos') or {}
+        video_data=embed.get('videoData') or {}
+        item=video_data.get('itemInfos') or {}
         if str(item.get('id'))!=media_id or item.get('privateItem') or item.get('secret'):
             raise ValueError('TikTok public embed item unavailable or ID mismatch')
+        item=dict(item)
+        if isinstance(video_data.get('imagePostInfo'),dict):
+            item['imagePostInfo']=video_data['imagePostInfo']
+    photo_candidates=[v for v in (item.get('imagePost'),item.get('imagePostInfo'),item.get('image_post_info')) if isinstance(v,dict)]
+    photo=max(photo_candidates,key=lambda v: bool(v.get('images') or v.get('displayImages')),default=None)
     video=item.get('video') or {}
     def address_urls(value):
         if isinstance(value,str): return [value]
@@ -362,15 +368,16 @@ def tiktok_public_page(url,folder):
     if isinstance(rates,dict): rates=[rates]
     for rate in rates:
         if isinstance(rate,dict): urls.extend(address_urls(rate.get('PlayAddr') or rate.get('playAddr')))
-    if not urls and item.get('imagePost'):
-        images=item['imagePost'].get('images') or []
+    if photo is not None:
+        images=photo.get('images') or photo.get('displayImages') or []
+        direct=not bool(photo.get('images'))
         if not 1<=len(images)<=35:
             raise ValueError('TikTok slideshow image count unsupported')
         deadline=time.monotonic()+90
         frames=[]
         for index,image in enumerate(images):
             frame=os.path.join(folder,f'slide-{index:03d}.jpg')
-            for target in address_urls(image.get('imageURL') or image.get('displayImage'))[:3]:
+            for target in address_urls(image if direct else (image.get('imageURL') or image.get('imageUrl') or image.get('displayImage')))[:3]:
                 q=urlparse(target); h=q.hostname or ''
                 if q.scheme!='https' or q.username or q.password or q.port not in (None,443) or not any(h.endswith('.'+d) for d in ('tiktokcdn.com','tiktokcdn-us.com','tiktokv.com','byteoversea.com')):
                     continue
